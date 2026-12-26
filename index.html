@@ -98,7 +98,9 @@ button:disabled{opacity:.45;cursor:default}
 [data-screen=edit]{height:auto}
 [data-screen=edit] #editor{display:grid}
 [data-screen=edit] main{flex:none;height:310px}
-[data-screen=edit] :is(#multi,#part,#mode,#go,#loopBox){display:none!important}
+[data-screen=edit] :is(#multi,#part,#mode,#go,#loopBox,#row,#friendBox){display:none!important}
+#friends button::before{content:"✕ "}#friends button[aria-pressed=true]::before{content:"✓ "}
+#tempo{margin-top:4px;font-size:18px}
 </style>
 </head>
 <body data-screen="lib">
@@ -184,6 +186,8 @@ button:disabled{opacity:.45;cursor:default}
   <div class="group" id="hand">
     <button data-v="R">มือขวา</button><button data-v="L">มือซ้าย</button><button data-v="B">สองมือ</button>
   </div>
+  <div class="group" id="row"></div>
+  <label id="friendBox">เสียงเพื่อน <span class="group" id="friends"></span></label>
   <div class="group" id="line"></div>
   <div class="group" id="multi"></div>
   <div class="group" id="part">
@@ -192,7 +196,7 @@ button:disabled{opacity:.45;cursor:default}
   <div class="group" id="mode">
     <button data-v="wait">เส้นรอหนู</button><button data-v="run">เส้นวิ่งตามจังหวะ</button>
   </div>
-  <label>ความเร็ว <select id="bpm"><option value="40">ช้ามาก</option><option value="60" selected>ช้า</option><option value="90">ปกติ</option></select></label>
+  <label>ความเร็ว <select id="bpm"><option value="30">30 ช้าที่สุด</option><option value="40">40 ช้ามาก</option><option value="50">50</option><option value="60" selected>60 ช้า</option><option value="75">75</option><option value="90">90 ปกติ</option><option value="105">105 เร็ว</option></select></label>
   <label id="loopBox">เล่นวน <select id="loops"><option value="1">1 รอบ</option><option value="2">2 รอบ</option><option value="3">3 รอบ</option><option value="5">5 รอบ</option></select></label>
   <label>ชื่อโน้ต <select id="names"><option value="">ปิด</option><option value="th">ไทย (โด เร มี)</option><option value="en">อังกฤษ (C D E)</option></select></label>
   <label><input type="checkbox" id="chords" checked> ชื่อคอร์ด</label>
@@ -201,7 +205,7 @@ button:disabled{opacity:.45;cursor:default}
 <main>
   <svg id="score" viewBox="0 8 1420 512" role="img" aria-label="โน้ตเพลง"></svg>
   <div id="round" aria-live="polite"></div>
-  <div id="result"><div id="stars"></div><div id="resText"></div><div id="resSub"></div><button id="again" class="primary">เล่นอีกครั้ง</button></div>
+  <div id="result"><div id="stars"></div><div id="resText"></div><div id="resSub"></div><button id="again" class="primary">เล่นอีกครั้ง</button><button id="tempo" class="plain"></button></div>
 </main>
 <div id="msg" aria-live="polite"></div>
 <div class="actions"><button id="listen">ฟังตัวอย่าง</button><button id="go">เริ่มเล่น</button></div>
@@ -318,17 +322,50 @@ let store = {songs:{}, best:{}};
 try { const s = JSON.parse(localStorage.getItem(KEY)); if (s) store = {songs:s.songs||{}, best:s.best||{}, view:s.view}; } catch {}
 function persist(){ try { localStorage.setItem(KEY, JSON.stringify(store)); return true; } catch { return false; } }
 function norm(s){
-  const key = Math.trunc(+s.key)||0;
-  return {id:String(s.id), title:String(s.title||'เพลงไม่มีชื่อ'), time:/^(4\/4|3\/4|2\/4|6\/8)$/.test(s.time)?s.time:'4/4',
+  const key = Math.trunc(+s.key)||0, band = {};
+  if (Array.isArray(s.parts) && s.parts.length>1) {   // เพลงเล่นเป็นวง
+    const ints = a => (Array.isArray(a)?a:[]).map(x => Math.trunc(+x)||0);
+    band.parts = s.parts.map(p => ({name:String(p.name||'').replace(/[<>&"]/g,''), staff:p.staff==='L'?'L':'R', text:String(p.text||'')}));
+    band.nums = ints(s.nums); band.order = ints(s.order).filter(i => i>=0 && i<band.nums.length);
+    band.spans = (Array.isArray(s.spans)?s.spans:[]).map(x => [...ints(x.slice(0,2)), String(x[2]||'')]);
+    band.ends = (Array.isArray(s.ends)?s.ends:[]).map(x => String(x||'').replace(/[<>&"]/g,''));
+  }
+  return {...band, id:String(s.id), title:String(s.title||'เพลงไม่มีชื่อ'), time:/^(4\/4|3\/4|2\/4|6\/8)$/.test(s.time)?s.time:'4/4',
     key:Math.max(-7,Math.min(7,key)), perLine:Math.max(0,Math.min(5,Math.trunc(+s.perLine)||0)), R:String(s.R||''), L:String(s.L||''), kind:s.kind==='drill'?'drill':'song'};
 }
 const STOCK = (window.SONGS||[]).map(norm), isStock = id => STOCK.some(s => s.id===id);
 const allSongs = () => [...STOCK.map(s => store.songs[s.id] || s), ...Object.values(store.songs).filter(s => !isStock(s.id))];
 
+/* ---------- เพลงเล่นเป็นวง: น้องเล่นหนึ่งแถว คอมเล่นแถวที่เหลือ ---------- */
+// โน้ตที่เห็น = แถวของน้อง กับแถวเพื่อนอีกแถวหนึ่งบนบรรทัดกุญแจที่ว่าง, full = เล่นย้อนตามหนังสือ (order)
+const muted = new Set();   // แถวเพื่อนที่ปิดเสียงไว้
+function bandText(s, i, full){
+  const m = bars(s.parts[i].text), n = s.perLine||4;
+  return (full ? s.order.flatMap(l => m.slice(l*n,(l+1)*n)) : m).join(' | ');
+}
+function parseBand(s, row, full){
+  const me = s.parts[row].staff, mate = s.parts.findIndex((p,i) => i!==row && p.staff!==me), one = i => bandText(s,i,full);
+  const P = parseSong({...s, [me]:one(row), [me==='R'?'L':'R']: mate<0 ? '' : one(mate)});
+  P.back = []; P.mate = mate; P.me = me;
+  s.parts.forEach((p,i) => {
+    if (i===row) return; let ns;
+    if (i===mate) ns = P.notes.filter(n => n.h!==me);
+    else { const Q = parseSong({...s, R:'', L:'', [p.staff]:one(i)}); P.errors.push(...Q.errors); ns = Q.notes; if (Q.bars!==P.bars) P.errors.push(`แถว ${i+1}: จำนวนห้องไม่เท่าแถวอื่น`); }
+    for (const n of ns) if (!n.held) P.back.push({row:i, p:n.p, b:n.b, play:n.play, n: i===mate ? n : null});
+  });
+  P.back.sort((a,b) => a.b-b.b); return P;
+}
+const friends = () => { const [a,z] = range(); return (S.back||[]).filter(x => !muted.has(x.row) && x.b>=a && x.b<z); };
+function playBack(x, ms){
+  const sec = x.play*ms/1000*.95;
+  sample(x.p, sec, x.p<60 ? .1 : .13, x.p<60 ? 'sawtooth' : 'sine', 45);   // เบากว่าน้อง และคนละเสียงกับเปียโน
+  const n = x.n; if (n) { clearTimeout(n.ft); n.flash = 'play'; paint(n); n.ft = setTimeout(() => { n.flash = null; paint(n); }, Math.max(180,sec*800)); }
+}
+
 /* ---------- สถานะ ---------- */
 const FLASH = 450;
 let song = null, S = null, NOTES = [], view = 0;
-const opt = {hand:'R', line:'0', part:'all', mode:'wait', dur:'1'};
+const opt = {row:'0', hand:'R', line:'0', part:'all', mode:'wait', dur:'1'};
 let state = 'idle', raf = 0, timers = [], steps = [], stepI = 0, wrong = 0, stepWrong = 0, curBeat = 0, startT = 0, endBeat = 0;
 const screen_ = () => document.body.dataset.screen;
 
@@ -378,8 +415,8 @@ function drawScore(){
   s += '</g><g fill="#1d2433" font-family="Georgia,serif" font-weight="700" font-size="54" text-anchor="middle">';
   if (view===0) song.time.split('/').forEach((t,i) => { for (const y of [132,342+GAP]) s += `<text x="${XB()-42}" y="${y+i*44}" style="font-variant-numeric:lining-nums">${t}</text>`; });
   s += '</g><g fill="#5d667a" font-size="19">';
-  for (let i=0;i<nb;i++) s += `<text x="${(i || x0>XB() ? x0+i*mw : 50)+4}" y="80">${view*S.perLine+i+1}</text>`;
-  s += `<text x="${W-50}" y="30" text-anchor="end" font-size="22" font-weight="700">บรรทัด ${view+1} / ${S.lines}</text></g><g fill="#1d2433">`;
+  for (let i=0;i<nb;i++) s += `<text x="${(i || x0>XB() ? x0+i*mw : 50)+4}" y="80">${barLabel(i,nb)}</text>`;
+  s += `<text x="${W-50}" y="30" text-anchor="end" font-size="22" font-weight="700">${lineLabel()}</text>${staffLabels()}</g><g fill="#1d2433">`;
   for (const r of S.rests) if (on(r.b)) {
     const dy = r.h==='R' ? -210 : GAP, x = r.full ? lineX(r.b-from)-45+mw/2 : X(r.b);
     if (r.full || r.d===4) s += `<rect x="${x-16}" y="${322+dy}" width="32" height="12"/>`;
@@ -403,6 +440,18 @@ function drawScore(){
   NOTES.forEach(paint);
 }
 
+const printed = v => opt.line==='full' ? song.order[v] : v;   // บรรทัดที่เท่าไรในหนังสือ
+function barLabel(i, nb){
+  if (!song.parts) return view*S.perLine+i+1;
+  const l = printed(view), e = song.ends[l]; return (song.nums[l]||1)+i + (e && i===nb-1 ? ` (${e})` : '');
+}
+const lineLabel = () => song.parts && opt.line==='full' ? `บรรทัด ${printed(view)+1} (ช่วงที่ ${view+1} จาก ${S.lines})` : `บรรทัด ${view+1} / ${S.lines}`;
+function staffLabels(){
+  if (!song.parts) return '';
+  const at = (i,y) => i<0 ? '' : `<text x="50" y="${y}" font-size="21" font-weight="700" fill="${i===+opt.row?'#2462c9':'#8a94a6'}">แถว ${i+1} ${song.parts[i].name}${i===+opt.row?' (สโนวี่)':' (เพื่อน)'}</text>`;
+  const top = S.me==='R' ? +opt.row : S.mate, low = S.me==='L' ? +opt.row : S.mate;
+  return at(top,56) + at(low,284+GAP);
+}
 function drawNotes(on,X){
   let s = ''; const unit = song.time==='6/8' ? 1.5 : 1;
   for (const h of 'RL') {
@@ -457,8 +506,10 @@ function paint(n){
   const t = g.querySelector('.nm'); if (t) t.style.display = $('names').value || screen_()==='edit' ? '' : 'none';
   if (n.to) paint(n.to);
 }
+const isMulti = () => opt.line==='full' || opt.line.includes('-');
+const lineSpan = () => opt.line==='full' ? [0,S.lines-1] : opt.line.split('-').map(Number);
 function range(){
-  const [a,z] = opt.line.split('-').map(Number), s = lineStart(a), e = Math.min(S.total, ((z||a)+1)*S.len);   // '1' = บรรทัดเดียว, '0-2' = บรรทัด 1 ถึง 3
+  const [a,z] = lineSpan(), s = lineStart(a), e = Math.min(S.total, ((z||a)+1)*S.len);   // '1' = บรรทัดเดียว, '0-2' = บรรทัด 1 ถึง 3
   if (z || opt.part==='all') return [s,e];
   const half = Math.min(e, a*S.len+Math.ceil(S.perLine/2)*S.bar); return opt.part==='a' ? [s,half] : [half,e];
 }
@@ -467,7 +518,7 @@ const active = () => NOTES.filter(n => !n.held && inRange(n));
 function cursor(b){
   curBeat = b;
   // เปลี่ยนบรรทัดก่อนถึงเล็กน้อย ให้มีเวลามองโน้ตแถวใหม่ แต่ไม่ก่อนโน้ตตัวสุดท้ายของแถว
-  const first = +opt.line.split('-')[0], end = +(opt.line.split('-')[1] ?? first); let v = lineOf(b);
+  const [first, end=first] = lineSpan(); let v = lineOf(b);
   if (b>=S.flip[v]) v++; v = Math.max(first, Math.min(end,v));
   if (v!==view || !$('cursor')) { view = v; drawScore(); }
   const s0 = lineStart(view), t = Math.max(s0, b)-view*S.len, q = Math.floor(t*4+1e-6)/4, x = lineX(q), x2 = lineX(q+.25);
@@ -501,18 +552,20 @@ const clearHints = () => document.querySelectorAll('.hint').forEach(k => k.class
 /* ---------- เสียง ---------- */
 let ac;
 function audio(){ ac ??= new AudioContext(); if (ac.state==='suspended') ac.resume(); return ac; }
-function tone(p, sec, click, vol=.3){
+function tone(p, sec, click, vol=.3, wave='triangle'){
   const a = audio(), t = a.currentTime, o = a.createOscillator(), g = a.createGain();
-  o.type = click ? 'square' : 'triangle'; o.frequency.value = click ? 1100 : 440*2**((p-69)/12);
+  o.type = click ? 'square' : wave; o.frequency.value = click ? 1100 : 440*2**((p-69)/12);
   g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(click?.08:vol, t+.008); g.gain.exponentialRampToValueAtTime(.001, t+sec);
-  o.connect(g).connect(a.destination); o.start(t); o.stop(t+sec+.02);
+  if (wave==='sawtooth') { const q = a.createBiquadFilter(); q.type = 'lowpass'; q.frequency.value = 1100; o.connect(q).connect(g).connect(a.destination); }
+  else o.connect(g).connect(a.destination);
+  o.start(t); o.stop(t+sec+.02);
 }
 const later = (f,ms) => timers.push(setTimeout(f,ms));
 const sounding = new Map();
-function sample(p, sec, vol){
+function sample(p, sec, vol, wave, vel=70){
   const o = midiAccess && midiAccess.outputs.get($('out').value);
-  if (!o) return tone(p, Math.max(.5,sec), false, vol);
-  o.send([0x90,p,70]); sounding.set(p,o);
+  if (!o) return tone(p, Math.max(.5,sec), false, vol, wave);
+  o.send([0x90,p,vel]); sounding.set(p,o);
   later(() => { o.send([0x80,p,0]); sounding.delete(p); }, sec*900);
 }
 
@@ -548,27 +601,49 @@ function nextRound(){
 function say(t,c){ $('msg').textContent = t; $('msg').style.color = c || ''; }
 function hush(){ timers.forEach(clearTimeout); timers = []; sounding.forEach((o,p) => o.send([0x80,p,0])); sounding.clear(); }
 function stop(){
-  cancelAnimationFrame(raf); hush();
+  cancelAnimationFrame(raf); hush(); ride = null;
   state = 'idle'; round = 1; goodPast = 0; early.clear(); showRound(); clearHints(); $('result').classList.remove('show');
   $('go').textContent = 'เริ่มเล่น'; $('listen').textContent = 'ฟังตัวอย่าง';
   if (!S) return;
   NOTES.forEach(n => { clearTimeout(n.ft); n.flash = null; n.st = 'idle'; n.done = n.heard = n.pend = false; }); chordT = null;
   const a = active(); cursor(a.length ? Math.min(...a.map(n => n.b)) : range()[0]); NOTES.forEach(paint);
   if (screen_()==='edit') say('กด "ฟังตัวอย่าง" เพื่อเช็คเสียง');
-  else say(a.length ? 'กดเปียโนได้เลย หรือกด "ฟังตัวอย่าง" ก่อน' : HANDS[opt.hand]+'พักในช่วงนี้ เลือกช่วงอื่นนะ');
+  else say(a.length ? 'กดเปียโนได้เลย หรือกด "ฟังตัวอย่าง" ก่อน' : (song.parts ? 'แถวนี้' : HANDS[opt.hand])+'พักในช่วงนี้ เลือกช่วงอื่นนะ');
   $('go').disabled = $('listen').disabled = !a.length;
 }
 function buildSteps(){ const a = active(); steps = [...new Set(a.map(n => n.b))].sort((x,y) => x-y).map(b => a.filter(n => n.b===b)); }
 function startWait(){
   stop(); buildSteps(); if (!steps.length) return;
-  state = 'wait'; stepI = wrong = stepWrong = 0; $('go').textContent = 'เริ่มใหม่'; showRound(); say('ดูโน้ตที่เส้นสีน้ำเงิน แล้วกดเลย');
+  state = 'wait'; stepI = wrong = stepWrong = 0; $('go').textContent = 'เริ่มใหม่'; showRound(); say('ดูโน้ตที่เส้นสีน้ำเงิน แล้วกดเลย'); if (S.back) leadIn();
+}
+// เส้นรอหนู แบบเล่นเป็นวง: เพื่อนเล่นต่อตามความเร็วที่เลือก จนถึงโน้ตถัดไปของน้อง แล้วหยุดรอ
+let ride = null;   // {list: เสียงเพื่อนที่ยังไม่ถึง, at, to}
+function travel(from, to, then){
+  cancelAnimationFrame(raf); const ms = 60000/ +$('bpm').value, t0 = performance.now(), me = ride = {list:friends().filter(x => x.b>=from-1e-6 && x.b<to-1e-6), at:from, to};
+  const f = () => {
+    if (ride!==me) return;
+    const b = me.at = Math.min(to, from+(performance.now()-t0)/ms);
+    while (me.list.length && me.list[0].b<=b+1e-6) playBack(me.list.shift(), ms);
+    cursor(b); if (b>=to) { ride = null; return then(); }
+    raf = requestAnimationFrame(f);
+  };
+  f();
+}
+const arrive = () => { if (steps[stepI].every(n => n.done)) stepDone(); };   // กดล่วงหน้าเล็กน้อยไว้แล้ว ไปต่อเลย
+function leadIn(){
+  const a = range()[0], b = steps[0][0].b;
+  if (friends().some(x => x.b<b-1e-6)) { say('เพื่อนเริ่มก่อน ฟังแล้วค่อยกดนะ', COLORS.play); travel(a, b, arrive); } else cursor(b);
+}
+function endLap(){
+  if (round>=loops()) return later(finish,500);
+  state = 'wait'; nextRound(); stepI = 0; say(`เก่งมาก ต่อรอบที่ ${round}`, COLORS.good); leadIn();
 }
 function glide(to){
   cancelAnimationFrame(raf); const from = curBeat, t0 = performance.now(), dur = lineOf(to)!==view ? 500 : 260;
   const f = t => { const k = Math.min(1,Math.max(0,(t-t0)/dur)); cursor(from+(to-from)*k); if (k<1) raf = requestAnimationFrame(f); };
   raf = requestAnimationFrame(f);
 }
-const firstBar = () => Math.max(-S.pickup, Math.floor(steps[0][0].b/S.bar+1e-6)*S.bar);
+const firstBar = () => S.back ? range()[0] : Math.max(-S.pickup, Math.floor(steps[0][0].b/S.bar+1e-6)*S.bar);
 function startTimed(kind){
   stop(); buildSteps(); if (!steps.length) return;
   state = kind; wrong = 0; showRound();
@@ -580,16 +655,18 @@ function startTimed(kind){
   if (kind==='run') for (let i=0;i<lead/unit-1e-6;i++) later(() => { say(String(i%num+1)); tone(0,.06,true); }, i*unit*ms);
   else say('ฟังและดูเส้นวิ่งตามโน้ต', COLORS.play);
   later(() => kind==='run' && say('ไปเลย!'), lead*ms);
+  let backs = friends();
   const list = active(), f = () => {
     const b = r0 + (performance.now()-startT)/ms; cursor(Math.max(r0,b));
     for (const n of list) {
       if (kind==='demo' && !n.heard && b>=n.b) { n.heard = true; n.st = 'play'; paint(n); sample(n.p, n.play*ms/1000); keyFlash(n.p,'play',n.play*ms*.85); }
       if (kind==='run' && !n.done && b>n.b+.45) { n.done = true; n.st = 'bad'; paint(n); }
     }
+    while (backs.length && backs[0].b<=b) playBack(backs.shift(), ms);
     if (b>=endBeat) {
       if (kind==='demo') return stop();
       if (round>=loops()) return finish();
-      nextRound(); startT += (endBeat-r0)*ms;   // วนต่อโดยไม่เสียจังหวะ
+      nextRound(); startT += (endBeat-r0)*ms; backs = friends();   // วนต่อโดยไม่เสียจังหวะ
     }
     raf = requestAnimationFrame(f);
   };
@@ -604,7 +681,10 @@ function press(p){
     else { keyFlash(p,'play'); return say('ได้ยินแล้ว: '+pitchName(p)); }
   }
   let pool, wrapping = false;
-  if (state==='wait') pool = steps[stepI].filter(n => !n.done);
+  if (state==='wait') {
+    pool = steps[stepI].filter(n => !n.done);
+    if (ride && ride.list.length && ride.to-ride.at>.6 && pool.some(n => n.p===p)) { keyFlash(p,'play'); return say('รอฟังเพื่อนก่อนนะ', COLORS.play); }
+  }
   else if (state==='run') {
     const b = firstBar() + (performance.now()-startT)/(60000/ +$('bpm').value);
     wrapping = round<loops() && steps[0][0].b-firstBar()+endBeat-b <= .45;
@@ -644,10 +724,16 @@ function missTogether(st){
   const miss = st.filter(n => !n.pend);
   for (const n of st) { n.pend = false; n.st = 'idle'; paint(n); }
   wrong++; stepWrong++; miss.forEach(flash);
-  say(`ต้องกด ${st.length} ตัวพร้อมกันนะ ยังขาด${['R','L'].filter(h => miss.some(n => n.h===h)).map(h => HANDS[h]+' '+miss.filter(n => n.h===h).map(nameOf).join(' ')).join(' และ')}`, COLORS.bad);
+  say(`ต้องกด ${st.length} ตัวพร้อมกันนะ ยังขาด${['R','L'].filter(h => miss.some(n => n.h===h)).map(h => (song.parts ? '' : HANDS[h])+' '+miss.filter(n => n.h===h).map(nameOf).join(' ')).join(' และ')}`, COLORS.bad);
   if (stepWrong>=3) st.forEach(n => $('k'+n.p)?.classList.add('hint'));
 }
 function stepDone(){
+  if (S.back && friends().length) {
+    if (ride && ride.list.length) return;   // ยังมีเสียงเพื่อนก่อนถึงตัวนี้ ให้เพื่อนเล่นถึงก่อน
+    const at = steps[stepI][0].b; ride = null; stepI++; stepWrong = 0; clearHints();
+    if (stepI<steps.length) return travel(at, steps[stepI][0].b, arrive);
+    state = 'ending'; return travel(at, range()[1], endLap);
+  }
   {
     {
       stepI++; stepWrong = 0; clearHints();
@@ -661,8 +747,12 @@ function finish(){
   cancelAnimationFrame(raf); const a = active(), good = goodPast+a.filter(n => n.st==='good').length, total = a.length*round, laps = round>1 ? `ครบ ${round} รอบ ` : ''; let stars;
   if (state==='run') { const r = good/total; stars = r>=.9 && wrong<=Math.max(2,total*.15) ? 3 : r>=.6 ? 2 : 1; $('resSub').textContent = `${laps}กดทัน ${good} จาก ${total} โน้ต`; }
   else { const r = wrong/total; stars = wrong<=2 || r<=.15 ? 3 : r<=.45 ? 2 : 1; $('resSub').textContent = laps + (wrong ? `กดพลาด ${wrong} ครั้ง แต่เล่นจนจบ` : 'ไม่พลาดเลยสักตัว'); }
+  const state_run = state==='run';
   state = 'idle'; showRound(); $('go').textContent = 'เริ่มเล่น'; say('');
-  if (opt.part==='all' || opt.line.includes('-')) { const k = [song.id,opt.hand,opt.line].join('|'); if (stars>(store.best[k]||0)) { store.best[k] = stars; persist(); } }
+  const sp = $('bpm'), to = state_run && (stars===3 ? sp.selectedIndex+1 : sp.selectedIndex-1), can = state_run && to>=0 && to<sp.options.length;
+  $('tempo').style.display = can ? '' : 'none';
+  if (can) { $('tempo').textContent = (stars===3 ? 'เร็วขึ้นอีกนิด: ' : 'ช้าลงอีกนิด: ')+sp.options[to].text; $('tempo').onclick = () => { sp.selectedIndex = to; start(); }; }
+  if (opt.part==='all' || isMulti()) { const k = [song.id,song.parts ? 'P'+(+opt.row+1) : opt.hand,opt.line].join('|'); if (stars>(store.best[k]||0)) { store.best[k] = stars; persist(); } }
   $('stars').textContent = '★'.repeat(stars)+'☆'.repeat(3-stars);
   $('resText').textContent = ['เล่นจบแล้ว ลองอีกรอบนะ','เก่งมาก ใกล้เต็มแล้ว','สุดยอดเลยสโนวี่!'][stars-1];
   $('result').classList.add('show');
@@ -672,29 +762,38 @@ const start = () => opt.mode==='wait' ? startWait() : startTimed('run');
 /* ---------- ปุ่มเลือกช่วง ---------- */
 function btn(v,t){ const b = el('button','',t); b.dataset.v = v; return b; }
 function buildLines(){
-  const n = S.lines, pairs = [];
+  const n = song.parts ? song.nums.length : S.lines, pairs = [];
+  if (song.parts) pairs.push(...song.spans.map(([a,z,t]) => [a+'-'+z, t || `${a+1}–${z+1}`]), ['full','ทั้งเพลง']);
   $('line').replaceChildren(...Array.from({length:n}, (_,i) => btn(String(i), i ? i+1 : 'บรรทัด 1')));
+  if (!song.parts) {
   for (let i=0;i<n-1;i++) if (n>2) pairs.push([`${i}-${i+1}`, `${i+1}–${i+2}`]);
   for (let k=3;k<n;k++) pairs.push([`0-${k-1}`, `1–${k}`]);
   if (n>1) pairs.push([`0-${n-1}`,'ทั้งเพลง']);
+  }
   $('multi').style.display = n>1 ? '' : 'none';
-  if (n<=4) $('multi').replaceChildren(...pairs.map(([v,t],i) => btn(v, i||n===2 ? t : 'ต่อกัน '+t)));
+  if (n<=4 || song.parts) $('multi').replaceChildren(...pairs.map(([v,t],i) => btn(v, i||n===2||song.parts ? t : 'ต่อกัน '+t)));
   else { const sel = el('select'); sel.append(new Option('เล่นต่อกัน…',''), ...pairs.map(([v,t]) => new Option(t==='ทั้งเพลง'?t:'บรรทัด '+t, v)));
     sel.onchange = () => { opt.line = sel.value || '0'; syncGroups(); stop(); }; $('multi').replaceChildren(sel); }
 }
-const GROUPS = {hand:'hand', line:'line', multi:'line', part:'part', mode:'mode', dur:'dur'};   // กลุ่มปุ่ม -> ตัวเลือกที่ตั้ง
+function buildBand(){
+  const P = song.parts; $('hand').style.display = P ? 'none' : ''; $('row').style.display = $('friendBox').style.display = P ? '' : 'none'; if (!P) return;
+  $('row').replaceChildren(...P.map((p,i) => btn(String(i), (i?'':'น้องเล่น ')+`แถว ${i+1} ${p.name}`)));
+  $('friends').replaceChildren(...P.map((p,i) => { const b = el('button','',`แถว ${i+1}`); b.setAttribute('aria-pressed', !muted.has(i)); if (i===+opt.row) b.style.display = 'none';
+    b.onclick = () => { muted.has(i) ? muted.delete(i) : muted.add(i); b.setAttribute('aria-pressed', !muted.has(i)); stop(); }; return b; }));
+}
+const GROUPS = {row:'row', hand:'hand', line:'line', multi:'line', part:'part', mode:'mode', dur:'dur'};   // กลุ่มปุ่ม -> ตัวเลือกที่ตั้ง
 function syncGroups(){
   for (const id in GROUPS) $(id).querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v===opt[GROUPS[id]]));
   const sel = $('multi').querySelector('select'); if (sel) sel.value = opt.line.includes('-') ? opt.line : '';
-  $('part').style.display = opt.line.includes('-') || S && S.perLine<2 ? 'none' : '';
+  $('part').style.display = isMulti() || S && S.perLine<2 ? 'none' : '';
 }
-for (const id in GROUPS) $(id).addEventListener('click', e => { const v = e.target.dataset.v; if (!v) return; opt[GROUPS[id]] = v; syncGroups(); if (id!=='dur') stop(); });
+for (const id in GROUPS) $(id).addEventListener('click', e => { const v = e.target.dataset.v; if (!v) return; opt[GROUPS[id]] = v; syncGroups(); if (song && song.parts) load(song); else if (id!=='dur') stop(); });
 
 function load(s){
   timers.forEach(clearTimeout); timers = []; cancelAnimationFrame(raf);
-  song = s; S = parseSong(s); NOTES = S.notes; view = -1; fit();
-  const [a,z] = opt.line.split('-'); if (+(z??a)>=S.lines) opt.line = String(S.lines-1);
-  buildLines(); drawKeys(); syncGroups(); stop();
+  song = s; S = s.parts ? parseBand(s, +opt.row, opt.line==='full') : parseSong(s); if (s.parts) opt.hand = S.me; NOTES = S.notes; view = -1; fit();
+  const [a,z] = lineSpan(); if (+(z??a)>=S.lines) opt.line = String(S.lines-1);
+  buildLines(); buildBand(); drawKeys(); syncGroups(); stop();
 }
 function show(name){ stop(); document.body.dataset.screen = name; window.scrollTo(0,0); }
 
@@ -702,23 +801,23 @@ function show(name){ stop(); document.body.dataset.screen = name; window.scrollT
 function library(){
   show('lib'); $('title').textContent = 'เปียโนของสโนวี่'; $('libMsg').textContent = STOCK.length ? '' : 'ไม่พบไฟล์ songs.js ให้วางไว้โฟลเดอร์เดียวกับโปรแกรม';
   const card = s => {
-    const P = parseSong(s), c = el('article','card'), row = el('div','row'), pips = el('div','pips');
-    c.append(el('h2','',s.title), el('div','info', P.errors.length ? 'ยังทำไม่เสร็จ มีจุดที่ต้องแก้' : `${P.lines} บรรทัด จังหวะ ${s.time}`));
-    for (const h of 'RLB') {
-      if (h!=='R' && !P.notes.some(n => n.h==='L')) continue;
+    const band = s.parts, P = band ? parseBand(s,0,false) : parseSong(s), c = el('article','card'), row = el('div','row'), pips = el('div','pips');
+    c.append(el('h2','',s.title), el('div','info', P.errors.length ? 'ยังทำไม่เสร็จ มีจุดที่ต้องแก้' : `${band ? `เล่นเป็นวง ${band.length} แถว ` : ''}${P.lines} บรรทัด จังหวะ ${s.time}`));
+    for (const h of band ? band.map((_,i) => 'P'+(i+1)) : 'RLB') {
+      if (!band && h!=='R' && !P.notes.some(n => n.h==='L')) continue;
       const b = el('b'); let got = 0;
       for (let i=0;i<P.lines;i++) { const v = store.best[[s.id,h,i].join('|')]||0, e = el('span', v===3?'got':'', v===3?'★':'☆'); got += v===3; b.append(e); }
-      b.setAttribute('aria-label', `ได้ 3 ดาว ${got} จาก ${P.lines} บรรทัด`); pips.append(el('span','',HANDS[h]), b);
+      b.setAttribute('aria-label', `ได้ 3 ดาว ${got} จาก ${P.lines} บรรทัด`); pips.append(el('span','',band ? `แถว ${h[1]} ${band[h[1]-1].name}` : HANDS[h]), b);
     }
     const play = el('button','primary','เล่น'), edit = el('button','plain','แก้ไข');
-    play.onclick = () => P.errors.length ? openEditor(s) : openSong(s); edit.onclick = () => openEditor(s);
-    row.append(play,edit); c.append(pips,row); return c;
+    play.onclick = () => P.errors.length && !band ? openEditor(s) : openSong(s); edit.onclick = () => openEditor(s);
+    row.append(play); if (!band) row.append(edit); c.append(pips,row); return c;
   };
   const list = allSongs(), drills = list.filter(s => s.kind==='drill');
   $('cards').replaceChildren(...list.filter(s => s.kind!=='drill').map(card)); $('drills').replaceChildren(...drills.map(card));
   $('drillHead').style.display = drills.length ? '' : 'none';
 }
-function openSong(s){ show('play'); Object.assign(opt,{hand:'R',line:'0',part:'all',mode:'wait'}); $('loops').value = s.kind==='drill' ? '3' : '1'; $('title').textContent = s.title; load(s); }
+function openSong(s){ show('play'); muted.clear(); if (s.parts) $('bpm').value = '40'; Object.assign(opt,{row:'0',hand:'R',line:'0',part:'all',mode:'wait'}); $('loops').value = s.kind==='drill' ? '3' : '1'; $('title').textContent = s.title; load(s); }
 
 /* ---------- หน้าฝึกฟังเสียง ---------- */
 // คอร์ดมาจากแบบฝึกหัด "เบสขึ้น" ใน songs.js: ชื่อคอร์ด -> โน้ตที่กดทั้งสองมือ
