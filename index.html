@@ -230,8 +230,8 @@ function parseToken(tok){
   const m = /^(\(?)(-|[A-G][#bn]?\d(?:\+[A-G][#bn]?\d)*)(.*)$/.exec(tok); if (!m) return null;
   const t = {chord, open:!!m[1], d:null, f:[], pitches:[], text:m[2]}; let rest = m[3], k;
   while (rest) {
-    if (!(k = /^(?:(!)|(~)|(\))|:(\d*\.?\d+)|=([1-5](?:,[1-5])*))/.exec(rest))) return null;
-    if (k[1]) t.force = true; if (k[2]) t.tie = true; if (k[3]) t.close = true;
+    if (!(k = /^(?:(!)|(~)|(\))|:(\d*\.?\d+)|=([1-5](?:,[1-5])*)|(\*))/.exec(rest))) return null;
+    if (k[1]) t.force = true; if (k[2]) t.tie = true; if (k[3]) t.close = true; if (k[6]) t.stac = true;   // * = จุดกดสั้น (staccato)
     if (k[4]) t.d = +k[4]; if (k[5]) t.f = k[5].split(',').map(Number);
     rest = rest.slice(k[0].length);
   }
@@ -278,7 +278,7 @@ function parseSong(song){
         if (t.text==='-') rests.push({h,b,d,full});
         t.pitches.forEach((q,j) => {
           const now = acc[q.idx] ?? keyAlt(song.key,q.l);
-          notes.push({h,p:q.p,b,d,play:d,f:t.f[j],idx:q.idx,alt:q.alt,l:q.l,tie:t.tie,j, acc:q.alt!==now || t.force ? SIGN[q.alt] : ''});
+          notes.push({h,p:q.p,b,d,play:d,f:t.f[j],idx:q.idx,alt:q.alt,l:q.l,tie:t.tie,stac:t.stac,j, acc:q.alt!==now || t.force ? SIGN[q.alt] : ''});
           acc[q.idx] = q.alt;
         });
         if (t.open) open = b;
@@ -302,6 +302,7 @@ function parseSong(song){
     const z = notes.find(x => x.h===a.h && x.p===a.p && Math.abs(x.b-a.b-a.d)<1e-6);
     if (z) { z.held = true; z.acc = ''; z.root = a.root || a; z.root.play += z.d; a.to = z; }
   }
+  for (const n of notes) if (n.stac && !n.tie && !n.held) n.play *= .5;   // กดสั้น: เสียงยาวครึ่งเดียว
   const chords = [...named].map(([b,name]) => ({b,name}));
   if (!chords.length) {
     const at = new Map(); for (const x of notes) { const k = x.h+x.b; at.set(k,[...(at.get(k)||[]),x]); }
@@ -351,14 +352,14 @@ function parseBand(s, row, full){
     if (i===row) return; let ns;
     if (i===mate) ns = P.notes.filter(n => n.h!==me);
     else { const Q = parseSong({...s, R:'', L:'', [p.staff]:one(i)}); P.errors.push(...Q.errors); ns = Q.notes; if (Q.bars!==P.bars) P.errors.push(`แถว ${i+1}: จำนวนห้องไม่เท่าแถวอื่น`); }
-    for (const n of ns) if (!n.held) P.back.push({row:i, p:n.p, b:n.b, play:n.play, n: i===mate ? n : null});
+    for (const n of ns) if (!n.held) P.back.push({row:i, p:n.p, b:n.b, play:n.play, stac:n.stac, n: i===mate ? n : null});
   });
   P.back.sort((a,b) => a.b-b.b); return P;
 }
 const friends = () => { const [a,z] = range(); return (S.back||[]).filter(x => !muted.has(x.row) && x.b>=a && x.b<z); };
 function playBack(x, ms){
   const sec = x.play*ms/1000*.95;
-  sample(x.p, sec, x.p<60 ? .1 : .13, x.p<60 ? 'sawtooth' : 'sine', 45);   // เบากว่าน้อง และคนละเสียงกับเปียโน
+  sample(x.p, sec, x.p<60 ? .1 : .13, x.p<60 ? 'sawtooth' : 'sine', 45, x.stac);   // เบากว่าน้อง และคนละเสียงกับเปียโน
   const n = x.n; if (n) { clearTimeout(n.ft); n.flash = 'play'; paint(n); n.ft = setTimeout(() => { n.flash = null; paint(n); }, Math.max(180,sec*800)); }
 }
 
@@ -377,7 +378,7 @@ function fit(){
   GAP = 0; NAME_Y = 246;
   if ($('names').value || screen_()==='edit') {
     const r = S.notes.filter(n => n.h==='R'), l = S.notes.filter(n => n.h==='L');
-    NAME_Y = Math.max(246, ...r.map(n => yOf('R',n.idx)+32));
+    NAME_Y = Math.max(246, ...r.map(n => yOf('R',n.idx)+(n.stac?48:32)));
     const size = new Map(); for (const n of r) size.set(n.b,(size.get(n.b)||0)+1);
     if (r.length && l.length) GAP = Math.max(0, NAME_Y+(Math.max(...size.values())-1)*20+16-Math.min(308, ...l.map(n => yOf('L',n.idx))));
   }
@@ -416,7 +417,7 @@ function drawScore(){
   if (view===0) song.time.split('/').forEach((t,i) => { for (const y of [132,342+GAP]) s += `<text x="${XB()-42}" y="${y+i*44}" style="font-variant-numeric:lining-nums">${t}</text>`; });
   s += '</g><g fill="#5d667a" font-size="19">';
   for (let i=0;i<nb;i++) s += `<text x="${(i || x0>XB() ? x0+i*mw : 50)+4}" y="80">${barLabel(i,nb)}</text>`;
-  s += `<text x="${W-50}" y="30" text-anchor="end" font-size="22" font-weight="700">${lineLabel()}</text>${staffLabels()}</g><g fill="#1d2433">`;
+  s += `<text x="${W-50}" y="${song.parts ? 508+GAP : 30}" text-anchor="end" font-size="22" font-weight="700">${lineLabel()}</text>${staffLabels()}</g><g fill="#1d2433">`;
   for (const r of S.rests) if (on(r.b)) {
     const dy = r.h==='R' ? -210 : GAP, x = r.full ? lineX(r.b-from)-45+mw/2 : X(r.b);
     if (r.full || r.d===4) s += `<rect x="${x-16}" y="${322+dy}" width="32" height="12"/>`;
@@ -427,8 +428,8 @@ function drawScore(){
   s += '</g><g fill="none" stroke="#9aa5b8" stroke-width="3">';
   for (const [h,a,b] of S.slurs) if (a<from+S.len && b>=head) {
     const ns = NOTES.filter(n => n.h===h && n.b>=a && n.b<=b), low = h==='R' && ns.every(n => n.idx<=33);
-    const x = a<head ? x0 : X(a), z = b>=from+S.len ? xr : X(b), top = Math.min(...ns.map(n => yOf(h,n.idx)));
-    const y = low ? 206 : h==='L' ? Math.min(290+GAP,top-14) : Math.min(86,top-14), c = y+(low?46:h==='L'?-42:-50);
+    const x = a<head ? x0 : X(a), z = b>=from+S.len ? xr : X(b), top = Math.min(...ns.map(n => yOf(h,n.idx)-(n.stac?18:0)));
+    const y = low ? Math.max(206, ...ns.filter(n => n.stac).map(n => yOf(h,n.idx)+36)) : h==='L' ? Math.min(290+GAP,top-14) : Math.min(86,top-14), c = y+(low?46:h==='L'?-42:-50);
     s += `<path d="M${x} ${y} Q${(x+z)/2} ${c} ${z} ${y}"/>`;
   }
   for (const n of NOTES) if (n.to) { const a = on(n.b), z = on(n.to.b), y = yOf(n.h,n.idx)+15; if (a||z) {
@@ -491,6 +492,10 @@ function drawNote(n,i,j,c,dir,beamed){
   s += '</g>';
   if (n.d<1 && !beamed && !j) for (let k=0;k<(n.d<.5?2:1);k++) { const e = c.end-dir*k*15; s += `<path d="M${c.sx} ${e} q3 ${-dir*16} 15 ${-dir*25} q8 ${-dir*10} 1 ${-dir*25} q2 ${dir*12} -7 ${dir*18} q-9 ${dir*8} -9 ${dir*14} z"/>`; }
   if ([3,1.5,.75].includes(n.d)) s += `<circle cx="${x+25}" cy="${n.idx%2?y:y-11}" r="4"/>`;
+  if (n.stac && !j) {   // จุดกดสั้น อยู่ฝั่งหัวโน้ต (ตรงข้ามก้าน) และไม่ทับเส้นบรรทัด
+    const v = c.ns.map(([q]) => q.idx), at = down ? Math.max(...v)+2 : Math.min(...v)-2, onLine = at%2===0 && at>=bot && at<=bot+8;
+    s += `<circle class="stac" cx="${x0}" cy="${yOf(n.h, at+(onLine?dir:0))}" r="5"/>`;
+  }
   if (n.acc) s += `<text x="${x-27}" y="${y+(n.acc==='♭'?8:12)}" font-size="38" text-anchor="middle" ${MUSIC}>${n.acc}</text>`;
   if (n.f) s += `<text x="${x0-24}" y="${n.h==='L' ? Math.min(484+GAP,Math.max(428+GAP,c.lo+32)+k*22) : below ? y+29 : Math.min(c.ns.length>2 ? 78 : 66,c.hi-14)-(c.ns.length-1-k)*20}" font-size="24" font-weight="700" text-anchor="middle">${n.f}</text>`;
   if (!n.held) s += `<text class="nm" x="${x0+6}" y="${(n.h==='R'?NAME_Y:456+GAP)+k*20}" font-size="${n.d<1 && (MW()-45)/S.bar<80 ? 16 : 23}" font-weight="700" text-anchor="middle">${nameOf(n)}</text>`;
@@ -562,9 +567,9 @@ function tone(p, sec, click, vol=.3, wave='triangle'){
 }
 const later = (f,ms) => timers.push(setTimeout(f,ms));
 const sounding = new Map();
-function sample(p, sec, vol, wave, vel=70){
+function sample(p, sec, vol, wave, vel=70, stac){
   const o = midiAccess && midiAccess.outputs.get($('out').value);
-  if (!o) return tone(p, Math.max(.5,sec), false, vol, wave);
+  if (!o) return tone(p, Math.max(stac ? .22 : .5,sec), false, vol, wave);
   o.send([0x90,p,vel]); sounding.set(p,o);
   later(() => { o.send([0x80,p,0]); sounding.delete(p); }, sec*900);
 }
@@ -659,7 +664,7 @@ function startTimed(kind){
   const list = active(), f = () => {
     const b = r0 + (performance.now()-startT)/ms; cursor(Math.max(r0,b));
     for (const n of list) {
-      if (kind==='demo' && !n.heard && b>=n.b) { n.heard = true; n.st = 'play'; paint(n); sample(n.p, n.play*ms/1000); keyFlash(n.p,'play',n.play*ms*.85); }
+      if (kind==='demo' && !n.heard && b>=n.b) { n.heard = true; n.st = 'play'; paint(n); sample(n.p, n.play*ms/1000, undefined, undefined, undefined, n.stac); keyFlash(n.p,'play',n.play*ms*.85); }
       if (kind==='run' && !n.done && b>n.b+.45) { n.done = true; n.st = 'bad'; paint(n); }
     }
     while (backs.length && backs[0].b<=b) playBack(backs.shift(), ms);
@@ -968,6 +973,7 @@ L: - | - | G3:2=1 C3:2=5 | -:2 F3:2
 - ตัวหยุดใช้ - เช่น -:1 หรือ - ตัวเดียวเมื่อหยุดทั้งห้อง ถ้าห้องแรกเป็นจังหวะยก (ไม่เต็มห้อง) ให้เขียนเท่าที่มีในรูปทั้งสองมือ และห้องสุดท้ายก็เขียนเท่าที่มี
 - กดพร้อมกันในมือเดียวใช้ + เช่น C4+E4:2
 - ใส่ =เลขนิ้ว เมื่อในรูปมี, ใช้ ( หน้าโน้ตแรก และ ) หลังโน้ตสุดท้ายของเส้นโยงเสียง, ใช้ ~ หลังโน้ตที่โยงเสียงเดิมไปตัวถัดไป
+- ใส่ * หลังโน้ต เมื่อมีจุดเหนือหรือใต้หัวโน้ต (กดสั้น) เช่น A4* หรือ D4:0.5* ห้ามสับสนกับจุดด้านขวาหัวโน้ต ซึ่งคือตัวประจุด
 - ถ้าในรูปมีชื่อคอร์ด ให้ใส่ในวงเล็บเหลี่ยมหน้าโน้ตที่ตรงกัน เช่น [G7]B3+F4+G4:2
 - ถ้ามีเครื่องหมายเล่นซ้ำ ให้เขียนห้องที่ซ้ำออกมาจนครบ
 - ก่อนตอบ นับจังหวะทุกห้องให้ครบ และดูตำแหน่งโน้ตบนเส้นทีละตัว`;
